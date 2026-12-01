@@ -211,51 +211,43 @@ class CybersecurityService:
         # ML ANALYSIS
         # ==========================================================
 
-        try:
+        if extension in {".exe", ".dll"}:
 
-            ml_prediction = self.prediction_service.predict_file(
-                file_path
-            )
+            try:
+                ml_prediction = self.prediction_service.predict_file(
+                    file_path
+                )
 
-            ml_analysis = {
-                "prediction": ml_prediction["prediction"],
+                ml_analysis = {
+                    "prediction": ml_prediction["prediction"],
+                    "malware_probability": ml_prediction["malware_probability"],
+                    "risk_level": ml_prediction["risk_level"],
+                    "malware_family": ml_prediction["malware_family"],
+                    "family_probability": ml_prediction["family_probability"],
+                    "family_error": ml_prediction.get("family_error")
+                }
 
-                "malware_probability": ml_prediction[
-                    "malware_probability"
-                ],
+            except Exception as exc:
 
-                "risk_level": ml_prediction[
-                    "risk_level"
-                ],
+                ml_analysis = {
+                    "prediction": None,
+                    "malware_probability": None,
+                    "risk_level": None,
+                    "malware_family": None,
+                    "family_probability": None,
+                    "error": str(exc)
+                }
 
-                "malware_family": ml_prediction[
-                    "malware_family"
-                ],
-
-                "family_probability": ml_prediction[
-                    "family_probability"
-                ]
-            }
-
-        except Exception as exc:
-
-            # ML failure must not destroy the cybersecurity analysis.
-            #
-            # YARA, signature detection and VirusTotal remain
-            # available as fallback evidence.
+        else:
 
             ml_analysis = {
                 "prediction": None,
-
                 "malware_probability": None,
-
                 "risk_level": None,
-
                 "malware_family": None,
-
                 "family_probability": None,
-
-                "error": str(exc)
+                "status": "not_applicable",
+                "reason": "PE-based ML classification is only supported for EXE and DLL files."
             }
 
         # ==========================================================

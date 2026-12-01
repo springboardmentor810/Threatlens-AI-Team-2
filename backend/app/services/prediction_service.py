@@ -1,11 +1,15 @@
 from pathlib import Path
 from typing import Any
-
+import os
 import joblib
 import pandas as pd
 from sqlalchemy.orm import Session
 
+import logging
+
 from app.models.prediction import Prediction
+
+logger = logging.getLogger("uvicorn.error")
 
 # ==============================================================
 # ML ENGINE PATHS
@@ -23,6 +27,28 @@ FEATURES_PATH = MODEL_DIR / "final_features.pkl"
 FAMILY_MODEL_PATH = MODEL_DIR / "malware_family_rf.pkl"
 FAMILY_LABELS_PATH = MODEL_DIR / "family_labels.pkl"
 
+def verify_model_artifact(path):
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"ML artifact not found: {path.name}"
+        )
+
+    with path.open("rb") as file:
+        header = file.read(128)
+
+    if header.startswith(
+        b"version https://git-lfs.github.com/spec/v1"
+    ):
+        raise RuntimeError(
+            f"{path.name} is a Git LFS pointer, "
+            "not the actual ML artifact."
+        )
+
+    logger.info(
+        "ML artifact verified: %s (%s bytes)",
+        path.name,
+        path.stat().st_size
+    )
 
 class PredictionService:
     """
@@ -39,62 +65,70 @@ class PredictionService:
 
     FINAL_THRESHOLD = 0.45
 
+    ENABLE_FAMILY_CLASSIFICATION = (
+        os.getenv(
+            "ENABLE_FAMILY_CLASSIFICATION",
+            "true"
+        ).strip().lower() == "true"
+)
+
     # ==========================================================
     # MODEL LOADING
     # ==========================================================
 
     @classmethod
     def _load_binary_model(cls):
-        """Load the malware/benign model only when first required."""
+        """Load the binary model and its feature specification."""
 
         if cls._binary_model is None:
 
-            if not BINARY_MODEL_PATH.exists():
-                raise FileNotFoundError(
-                    f"Binary ML model not found: {BINARY_MODEL_PATH}"
-                )
+            verify_model_artifact(BINARY_MODEL_PATH)
+            verify_model_artifact(FEATURES_PATH)
 
-            if not FEATURES_PATH.exists():
-                raise FileNotFoundError(
-                    f"Feature specification not found: {FEATURES_PATH}"
-                )
+            feature_list = joblib.load(FEATURES_PATH)
 
-            cls._binary_model = joblib.load(
-                BINARY_MODEL_PATH
+            logger.info(
+                "Loading binary ML model: %s bytes",
+                BINARY_MODEL_PATH.stat().st_size
             )
 
-            cls._feature_list = joblib.load(
-                FEATURES_PATH
+            binary_model = joblib.load(BINARY_MODEL_PATH)
+
+            cls._feature_list = feature_list
+            cls._binary_model = binary_model
+
+            logger.info(
+                "Binary ML model loaded successfully"
             )
 
         return cls._binary_model
 
     @classmethod
     def _load_family_model(cls):
-        """Load the malware-family model only when required."""
+        """Load the malware-family model when required."""
 
         if cls._family_model is None:
 
-            if not FAMILY_MODEL_PATH.exists():
-                raise FileNotFoundError(
-                    f"Family ML model not found: {FAMILY_MODEL_PATH}"
-                )
+            verify_model_artifact(FAMILY_MODEL_PATH)
+            verify_model_artifact(FAMILY_LABELS_PATH)
 
-            if not FAMILY_LABELS_PATH.exists():
-                raise FileNotFoundError(
-                    f"Family labels not found: {FAMILY_LABELS_PATH}"
-                )
+            family_labels = joblib.load(FAMILY_LABELS_PATH)
 
-            cls._family_model = joblib.load(
-                FAMILY_MODEL_PATH
+            logger.info(
+                "Loading family ML model: %s bytes",
+                FAMILY_MODEL_PATH.stat().st_size
             )
 
-            cls._family_labels = joblib.load(
-                FAMILY_LABELS_PATH
+            family_model = joblib.load(FAMILY_MODEL_PATH)
+
+            cls._family_labels = family_labels
+            cls._family_model = family_model
+
+            logger.info(
+                "Family ML model loaded successfully"
             )
 
         return cls._family_model
-
     # ==========================================================
     # FEATURE EXTRACTION
     # ==========================================================
@@ -250,32 +284,61 @@ class PredictionService:
         # FAMILY CLASSIFICATION
         # ------------------------------------------------------
 
+                # ------------------------------------------------------
+        # FAMILY CLASSIFICATION
+        # ------------------------------------------------------
+
         malware_family = None
         family_probability = None
+        family_error = None
 
         if prediction == "Malware":
 
-            family_model = cls._load_family_model()
+            if not cls.ENABLE_FAMILY_CLASSIFICATION:
 
-            family_probabilities = family_model.predict_proba(
-                X
-            )[0]
+                family_error = (
+                    "Malware family classification is "
+                    "unavailable on this deployment due "
+                    "to hosting memory limitations."
+                )
 
-            family_index = int(
-                family_probabilities.argmax()
-            )
+                logger.info(
+                    "Family classification disabled. "
+                    "Binary ML prediction retained."
+                )
 
-            family_probability = float(
-                family_probabilities[family_index]
-            )
+            else:
 
-            family_class = family_model.classes_[
-                family_index
-            ]
+                try:
+                    family_model = cls._load_family_model()
 
-            malware_family = str(
-                family_class
-            )
+                    family_probabilities = (
+                        family_model.predict_proba(X)[0]
+                    )
+
+                    family_index = int(
+                        family_probabilities.argmax()
+                    )
+
+                    family_probability = float(
+                        family_probabilities[family_index]
+                    )
+
+                    family_class = family_model.classes_[
+                        family_index
+                    ]
+
+                    malware_family = str(family_class)
+
+                except Exception as exc:
+
+                    malware_family = None
+                    family_probability = None
+                    family_error = str(exc)
+
+                    logger.exception(
+                        "Malware family classification failed"
+                    )
 
         # ------------------------------------------------------
         # RESULT
@@ -292,6 +355,8 @@ class PredictionService:
             "risk_level": risk_level,
 
             "malware_family": malware_family,
+
+            "family_error": family_error,
 
             "family_probability": (
                 round(

@@ -96,14 +96,24 @@ def analyze_file(
         )
 
     # ==========================================================
+    # CACHE FILE METADATA
+    # ==========================================================
+
+    file_sha256 = db_file.sha256
+    file_md5 = db_file.md5
+
+    # Release the read-only transaction before lengthy analysis.
+    db.rollback()
+
+    # ==========================================================
     # RUN CYBERSECURITY ANALYSIS
     # ==========================================================
 
     try:
         analysis_result = service.analyze_file(
             str(file_path),
-            db_file.sha256,
-            db_file.md5
+            file_sha256,
+            file_md5
         )
 
     except Exception as exc:
@@ -136,6 +146,7 @@ def analyze_file(
             file_id,
             analysis_result
         )
+        analysis_id = analysis_record.id
 
     except Exception as exc:
         db.rollback()
@@ -198,7 +209,7 @@ def analyze_file(
 
     return {
         "message": "Cybersecurity analysis completed successfully.",
-        "analysis_id": analysis_record.id,
+        "analysis_id": analysis_id,
         "file_id": file_id,
         "analysis_type": "cybersecurity",
         "result": analysis_result,
