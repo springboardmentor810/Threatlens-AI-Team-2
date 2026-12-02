@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.models.alert import Alert
+from app.models.file import File
 from app.models.user import User
 from app.middleware.auth_middleware import get_current_user, require_roles
 from app.core.roles import UserRole
@@ -13,6 +14,21 @@ router = APIRouter(
     tags=["Alerts"]
 )
 
+def restrict_alert_access(query, current_user: User):
+    """
+    Analysts can access alerts associated with their own files.
+    Security Analysts and Admins retain workspace access.
+    """
+
+    if current_user.role == UserRole.ANALYST.value:
+        query = query.join(
+            File,
+            Alert.file_id == File.id
+        ).filter(
+            File.uploaded_by == current_user.id
+        )
+
+    return query
 
 # ==============================================================
 # GET ALERTS
@@ -31,17 +47,21 @@ router = APIRouter(
     ]
 )
 def get_alerts(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Return all cybersecurity alerts, newest first.
     """
 
     alerts = (
-        db.query(Alert)
-        .order_by(Alert.created_at.desc())
-        .all()
+    restrict_alert_access(
+        db.query(Alert),
+        current_user
     )
+    .order_by(Alert.created_at.desc())
+    .all()
+)
 
     result = []
 
@@ -83,17 +103,17 @@ def get_alerts(
 )
 def acknowledge_alert(
     alert_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Mark an alert as acknowledged.
     """
 
-    alert = (
-        db.query(Alert)
-        .filter(Alert.id == alert_id)
-        .first()
-    )
+    alert = restrict_alert_access(
+        db.query(Alert).filter(Alert.id == alert_id),
+        current_user
+    ).first()
 
     if not alert:
         raise HTTPException(

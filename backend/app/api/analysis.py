@@ -22,6 +22,19 @@ router = APIRouter(
 service = CybersecurityService()
 alert_service = AlertService()
 
+def restrict_file_access(query, current_user: User):
+    """
+    Analysts can access only their own files.
+    Security Analysts and Admins retain workspace access.
+    """
+
+    if current_user.role == UserRole.ANALYST.value:
+        query = query.filter(
+            File.uploaded_by == current_user.id
+        )
+
+    return query
+
 
 # ==============================================================
 # UPLOAD DIRECTORY
@@ -71,11 +84,10 @@ def analyze_file(
     # GET FILE
     # ==========================================================
 
-    db_file = (
-        db.query(File)
-        .filter(File.id == file_id)
-        .first()
-    )
+    db_file = restrict_file_access(
+        db.query(File).filter(File.id == file_id),
+        current_user
+    ).first()
 
     if not db_file:
         raise HTTPException(
@@ -248,16 +260,18 @@ def get_analysis_history(
     # ==========================================================
 
     files = (
-        db.query(File)
-        .join(
+    restrict_file_access(
+        db.query(File).join(
             Analysis,
             Analysis.file_id == File.id
-        )
-        .order_by(
-            Analysis.created_at.desc()
-        )
-        .all()
+        ),
+        current_user
     )
+    .order_by(
+        Analysis.created_at.desc()
+    )
+    .all()
+)
 
     history = []
     seen_file_ids = set()
@@ -429,11 +443,10 @@ def get_analysis(
     # CHECK FILE EXISTS
     # ==========================================================
 
-    db_file = (
-        db.query(File)
-        .filter(File.id == file_id)
-        .first()
-    )
+    db_file = restrict_file_access(
+        db.query(File).filter(File.id == file_id),
+        current_user
+    ).first()
 
     if not db_file:
         raise HTTPException(

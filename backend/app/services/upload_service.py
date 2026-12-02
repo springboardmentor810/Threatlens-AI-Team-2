@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models.file import File as FileModel
 from app.models.user import User
+from app.core.roles import UserRole
 
 
 # ==============================================================
@@ -207,6 +208,23 @@ class UploadService:
         )
 
         if existing_file:
+
+            # Prevent unauthorized access to another user's file.
+            if (
+                current_user.role == UserRole.ANALYST.value
+                and existing_file.uploaded_by != current_user.id
+            ):
+                # Remove only the newly uploaded temporary copy.
+                if file_path.exists():
+                    file_path.unlink()
+
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "This file cannot be uploaded because "
+                        "an identical file already exists in the system."
+                    ),
+                )
 
             # ==================================================
             # Check whether the physical file still exists

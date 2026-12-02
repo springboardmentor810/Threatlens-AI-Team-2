@@ -33,13 +33,13 @@ function getSeverity(risk) {
 }
 
 function formatConfidence(value) {
-  if (value === null || value === undefined) {
+  if (value === null || value === undefined || value === "") {
     return null;
   }
 
   const number = Number(value);
 
-  if (Number.isNaN(number)) {
+  if (!Number.isFinite(number) || number < 0 || number > 1) {
     return null;
   }
 
@@ -278,51 +278,25 @@ export default function Classification() {
     return classificationData.map((scan) => {
       const ml = scan.mlAnalysis;
 
-      const prediction = normalizePrediction(
-        ml?.prediction || scan.verdict
-      );
+      const prediction = normalizePrediction(ml?.prediction);
+      const hasMlPrediction = ["Malware", "Benign"].includes(prediction);
+      const family = prediction === "Malware"
+        ? ml?.malware_family || null
+        : null;
+      const familyProbability = family
+        ? formatConfidence(ml?.family_probability)
+        : null;
+      const malwareProbability = formatConfidence(ml?.malware_probability);
 
-      const family =
-        ml?.malware_family || null;
+      const confidence = hasMlPrediction && malwareProbability !== null
+        ? (prediction === "Malware" ? malwareProbability : 100 - malwareProbability)
+        : null;
 
-      const familyProbability =
-        formatConfidence(
-          ml?.family_probability
-        );
-
-      const malwareProbability =
-        ml?.malware_probability;
-
-      /*
-       * Confidence:
-       *
-       * Malware -> malware probability
-       * Benign  -> 1 - malware probability
-       *
-       * The page normally contains suspicious/malicious
-       * scans, but this remains mathematically correct
-       * if a Benign result appears.
-       */
-      let confidence = Number(
-        scan.risk || 0
-      );
-
-      if (
-        malwareProbability !== null &&
-        malwareProbability !== undefined
-      ) {
-        const probability =
-          Number(malwareProbability);
-
-        if (!Number.isNaN(probability)) {
-          confidence =
-            prediction === "Malware"
-              ? Math.round(probability * 100)
-              : Math.round(
-                  (1 - probability) * 100
-                );
-        }
-      }
+      const familyStatus = prediction === "Benign" || ml?.status === "not_applicable"
+        ? "Not applicable"
+        : prediction === "Malware" || ml?.family_error
+          ? "Classification unavailable"
+          : "Not available";
 
       /*
        * Risk is already calculated by the backend
@@ -343,10 +317,9 @@ export default function Classification() {
         prediction,
         family,
         familyProbability,
-        confidence: Math.max(
-          0,
-          Math.min(100, confidence)
-        ),
+        confidence,
+        hasMlPrediction,
+        familyStatus,
         severity: getSeverity(risk),
       };
     });
@@ -356,7 +329,7 @@ export default function Classification() {
     <div>
       <Topbar
         title="Malware Classification"
-        subtitle="Family identification, confidence scoring, and detection model output."
+        subtitle="Family identification, model probabilities, and detection model output."
       />
 
       <div className="grid grid-cols-1 gap-6 px-8 py-6 xl:grid-cols-5">
@@ -468,7 +441,7 @@ export default function Classification() {
                     </th>
 
                     <th className="px-5 py-3 font-medium">
-                      Confidence
+                      ML probability
                     </th>
 
                     <th className="px-5 py-3 font-medium">
@@ -498,48 +471,46 @@ export default function Classification() {
                       </td>
 
                       <td className="px-5 py-3.5">
-                        {scan.family ? (
-                          <div>
-                            <p className="font-medium text-ink">
-                              {scan.family}
-                            </p>
-
+                        <div>
+                          <p className="font-medium text-ink">
+                            {scan.family || scan.verdict || "Unknown"}
+                          </p>
+                          {scan.family && (
                             <p className="mt-0.5 text-xs text-ink-soft">
-                              {scan.prediction}
-
-                              {scan.familyProbability !==
-                                null &&
-                                ` · ${scan.familyProbability}% family confidence`}
+                              Verdict: {scan.verdict || "Unknown"}
                             </p>
-                          </div>
-                        ) : (
-                          <div>
-                            <p className="font-medium text-ink">
-                              {scan.prediction}
-                            </p>
-
-                            <p className="mt-0.5 text-xs text-ink-faint">
-                              Family not assigned
-                            </p>
-                          </div>
-                        )}
+                          )}
+                          <p className="mt-0.5 text-xs text-ink-soft">
+                            ML: {scan.hasMlPrediction ? scan.prediction : "Not available"}
+                          </p>
+                          <p className="mt-0.5 text-xs text-ink-faint">
+                            {scan.family
+                              ? (scan.familyProbability !== null
+                                  ? `${scan.familyProbability}% family probability`
+                                  : "Family probability: N/A")
+                              : `Family: ${scan.familyStatus}`}
+                          </p>
+                        </div>
                       </td>
 
                       <td className="px-5 py-3.5">
-                        <div className="flex items-center gap-2">
-                          <div className="h-1.5 w-20 overflow-hidden rounded-full bg-orange-50">
-                            <div
-                              className="h-full rounded-full bg-orange-500"
-                              style={{
-                                width: `${scan.confidence}%`,
-                              }}
-                            />
-                          </div>
-
+                        {scan.confidence === null ? (
                           <span className="font-mono text-xs text-ink-soft">
-                            {scan.confidence}%
+                            N/A
                           </span>
-                        </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-orange-50">
+                              <div
+                                className="h-full rounded-full bg-orange-500"
+                                style={{ width: `${scan.confidence}%` }}
+                              />
+                            </div>
+                            <span className="font-mono text-xs text-ink-soft">
+                              {scan.confidence}%
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-5 py-3.5">
@@ -578,11 +549,11 @@ export default function Classification() {
               ],
               [
                 "Category mapping",
-                "The malware family model maps detected malware to a family label.",
+                "The malware family model maps detected malware to a family label when available.",
               ],
               [
                 "Result generation",
-                "Malware probability, family confidence, and risk level are produced.",
+                "Malware probability and risk level are produced, with family probability when available.",
               ],
             ].map(
               ([title, desc], index) => (
