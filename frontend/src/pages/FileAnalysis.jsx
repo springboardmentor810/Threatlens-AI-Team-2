@@ -16,6 +16,29 @@ import SeverityBadge from "../components/SeverityBadge";
 import { useScans } from "../context/ScanContext";
 import { useAuth } from "../context/AuthContext";
 import { uploadFile, analyzeFile } from "../api/api";
+function getFamilyDisplay(ml) {
+  if (!ml) {
+    return "Not available";
+  }
+
+  if (ml.malware_family) {
+    return ml.malware_family;
+  }
+
+  if (ml.family_error) {
+    return "Classification unavailable";
+  }
+
+  if (ml.prediction === "Benign") {
+    return "Not applicable";
+  }
+
+  if (ml.prediction === "Malware") {
+    return "Classification unavailable";
+  }
+
+  return "Not available";
+}
 
 
 export default function FileAnalysis() {
@@ -299,6 +322,12 @@ export default function FileAnalysis() {
     const lines = [
       "THREATLENS AI — STATIC ANALYSIS REPORT",
       "=".repeat(50),
+      "",
+      "DISCLAIMER",
+      "Educational and research use only.",
+      "Results may contain false positives or false negatives.",
+      "Do not rely solely on this report for security decisions.",
+      "",
 
       `Analysis ID: ${analysisResult.analysis_id ?? "—"}`,
       `File ID:     ${analysisResult.file_id ?? "—"}`,
@@ -361,7 +390,8 @@ export default function FileAnalysis() {
       "VIRUSTOTAL",
       "-".repeat(50),
       `Available:    ${virustotal.available ? "Yes" : "No"}`,
-      `Threat found: ${virustotal.found ? "Yes" : "No"}`,
+      `Malicious detections:  ${virustotal.malicious ?? "N/A"}`,
+      `Suspicious detections: ${virustotal.suspicious ?? "N/A"}`,
 
       "",
 
@@ -374,11 +404,17 @@ export default function FileAnalysis() {
           : "—"
       }`,
       `Risk level:           ${ml.risk_level ?? "—"}`,
-      `Malware family:       ${ml.malware_family ?? "—"}`,
+      `Malware family:       ${getFamilyDisplay(ml)}`,
+
       `Family probability:   ${
+        ml.malware_family &&
         ml.family_probability != null
           ? `${(ml.family_probability * 100).toFixed(2)}%`
-          : "—"
+          : "N/A"
+      }`,
+
+      `Family status:        ${
+        ml.family_error || getFamilyDisplay(ml)
       }`,
 
       "",
@@ -503,10 +539,17 @@ export default function FileAnalysis() {
   }
 
 
-  if (virustotal.found) {
+  if (Number(virustotal.malicious) > 0) {
     indicators.push({
-      label: "VirusTotal threat detected",
+      label: `VirusTotal: ${virustotal.malicious} engine(s) detected malware`,
       severity: "critical",
+    });
+  }
+
+  if (Number(virustotal.suspicious) > 0) {
+    indicators.push({
+      label: `VirusTotal: ${virustotal.suspicious} engine(s) flagged suspicious activity`,
+      severity: "medium",
     });
   }
 
@@ -1008,22 +1051,31 @@ export default function FileAnalysis() {
 
                     <InfoRow
                       label="Malware family"
-                      value={
-                        ml.malware_family ||
-                        "None detected"
-                      }
+                      value={getFamilyDisplay(ml)}
                     />
 
                     <InfoRow
                       label="Family probability"
                       value={
+                        ml.malware_family &&
                         ml.family_probability != null
                           ? `${(
-                              ml.family_probability * 100
+                        ml.family_probability * 100
                             ).toFixed(2)}%`
-                          : "—"
+                          : "N/A"
                       }
                     />
+
+                    {/* Family classification availability message */}
+
+                    {ml.family_error && (
+                      <div className="rounded-lg border border-orange-200 bg-orange-50 p-3 sm:col-span-2">
+                        <p className="text-xs leading-relaxed text-orange-700">
+                          {ml.family_error}
+                        </p>
+                      </div>
+                    )}
+
 
                   </div>
 

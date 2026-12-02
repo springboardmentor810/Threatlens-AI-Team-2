@@ -1,3 +1,4 @@
+
 import { useEffect, useMemo, useState } from "react";
 import {
   BrainCircuit,
@@ -11,6 +12,11 @@ import SeverityBadge from "../components/SeverityBadge";
 import { getAnalysis } from "../api/api";
 import { useScans } from "../context/ScanContext";
 
+
+// ======================================================
+// HELPER FUNCTIONS
+// ======================================================
+
 function getSeverity(risk) {
   const value = Number(risk || 0);
 
@@ -19,6 +25,7 @@ function getSeverity(risk) {
 
   return "low";
 }
+
 
 function getMlAnalysis(response) {
   if (!response) {
@@ -36,26 +43,36 @@ function getMlAnalysis(response) {
   return null;
 }
 
+
 function percentage(value) {
   if (
     value === null ||
-    value === undefined
+    value === undefined ||
+    value === ""
   ) {
     return null;
   }
 
   const number = Number(value);
 
-  if (Number.isNaN(number)) {
+  if (
+    !Number.isFinite(number) ||
+    number < 0 ||
+    number > 1
+  ) {
     return null;
   }
 
   return Math.round(number * 100);
 }
 
+
 function getPredictionDescription(ml) {
-  if (!ml) {
-    return "No ML prediction data is available for this analysis.";
+  if (
+    !ml ||
+    !["Malware", "Benign"].includes(ml.prediction)
+  ) {
+    return "No ML prediction is available for this analysis.";
   }
 
   const probability = percentage(
@@ -63,23 +80,27 @@ function getPredictionDescription(ml) {
   );
 
   if (ml.prediction === "Malware") {
+    const description =
+      probability !== null
+        ? `The ML engine classified this sample as malware with ${probability}% malware probability.`
+        : "The ML engine classified this sample as malware.";
+
     if (ml.malware_family) {
-      return `The ML engine classified this sample as malware with ${
-        probability ?? "—"
-      }% malware probability. The predicted family is ${ml.malware_family}.`;
+      return `${description} The predicted family is ${ml.malware_family}.`;
     }
 
-    return `The ML engine classified this sample as malware with ${
-      probability ?? "—"
-    }% malware probability.`;
+    return `${description} Malware family classification is unavailable.`;
   }
 
-  return `The ML engine classified this sample as benign with ${
-    probability !== null
-      ? `${100 - probability}% benign confidence`
-      : "no confidence value available"
-  }.`;
+  return probability !== null
+    ? `The ML engine classified this sample as benign with ${100 - probability}% estimated benign probability.`
+    : "The ML engine classified this sample as benign.";
 }
+
+
+// ======================================================
+// AI PREDICTION PAGE
+// ======================================================
 
 export default function AIPrediction() {
   const {
@@ -95,6 +116,11 @@ export default function AIPrediction() {
 
   const [error, setError] =
     useState("");
+
+
+  // ======================================================
+  // LOAD REAL ML PREDICTIONS
+  // ======================================================
 
   async function loadPredictions() {
     if (historyLoading) {
@@ -116,6 +142,7 @@ export default function AIPrediction() {
        * Only use real files from the backend
        * analysis history.
        */
+
       const uniqueScans = [];
       const seenFiles = new Set();
 
@@ -151,6 +178,7 @@ export default function AIPrediction() {
                   ...scan,
                   mlAnalysis: ml,
                 };
+
               } catch (err) {
                 console.error(
                   `Failed to load ML analysis for file ${scan.fileId}:`,
@@ -167,6 +195,7 @@ export default function AIPrediction() {
         );
 
       setPredictions(results);
+
     } catch (err) {
       console.error(
         "Failed to load AI predictions:",
@@ -179,26 +208,47 @@ export default function AIPrediction() {
       );
 
       setPredictions([]);
+
     } finally {
       setLoading(false);
     }
   }
 
+
   useEffect(() => {
     loadPredictions();
   }, [scans, historyLoading]);
 
+
+  // ======================================================
+  // PREPARE PREDICTION CARDS
+  // ======================================================
+
   /*
    * Convert real backend ML results into
    * display-ready prediction cards.
+   *
+   * Only valid Malware and Benign predictions
+   * are included.
    */
+
   const predictionInsights =
     useMemo(() => {
       return predictions
+
         .filter(
-          (item) => item.mlAnalysis
+          (item) =>
+            item.mlAnalysis &&
+            ["Malware", "Benign"].includes(
+              item.mlAnalysis.prediction
+            ) &&
+            percentage(
+              item.mlAnalysis.malware_probability
+            ) !== null
         )
+
         .slice(0, 6)
+
         .map((item) => {
           const ml =
             item.mlAnalysis;
@@ -215,12 +265,11 @@ export default function AIPrediction() {
            * For Benign:
            * confidence = benign probability.
            */
+
           const confidence =
             ml.prediction === "Malware"
-              ? malwareProbability ?? 0
-              : malwareProbability !== null
-                ? 100 - malwareProbability
-                : 0;
+              ? malwareProbability
+              : 100 - malwareProbability;
 
           const severity =
             getSeverity(item.risk);
@@ -233,6 +282,7 @@ export default function AIPrediction() {
             title = ml.malware_family
               ? `${item.file} — ${ml.malware_family}`
               : `${item.file} — Malware`;
+
           } else {
             title = `${item.file} — Benign`;
           }
@@ -246,9 +296,7 @@ export default function AIPrediction() {
             title,
 
             description:
-              getPredictionDescription(
-                ml
-              ),
+              getPredictionDescription(ml),
 
             confidence,
 
@@ -274,13 +322,21 @@ export default function AIPrediction() {
               item.risk,
           };
         });
+
     }, [predictions]);
+
 
   const latestPrediction =
     predictionInsights[0] || null;
 
+
+  // ======================================================
+  // PAGE UI
+  // ======================================================
+
   return (
     <div>
+
       <Topbar
         title="AI Prediction"
         subtitle="ML-based malware prediction, probability scoring, and family classification."
@@ -288,19 +344,25 @@ export default function AIPrediction() {
 
       <div className="space-y-6 px-8 py-6">
 
+
         {/* ======================================================
             PREDICTION ENGINE
         ====================================================== */}
 
         <Card className="hex-noise bg-surface !border-orange-100">
+
           <div className="flex flex-col items-start justify-between gap-4 p-6 sm:flex-row sm:items-center">
 
             <div className="flex items-center gap-4">
+
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-orange-500">
+
                 <BrainCircuit className="h-6 w-6 text-white" />
+
               </div>
 
               <div>
+
                 <p className="font-mono text-[11px] uppercase tracking-widest text-orange-500">
                   Prediction engine
                 </p>
@@ -310,12 +372,15 @@ export default function AIPrediction() {
                 </p>
 
                 <p className="text-sm text-ink-soft">
-                  Uses the trained ML models to
-                  calculate malware probability,
-                  risk level, and malware family.
+                  Uses trained ML models to estimate malware
+                  probability and risk level. Malware family
+                  classification is provided when available.
                 </p>
+
               </div>
+
             </div>
+
 
             <button
               type="button"
@@ -326,6 +391,7 @@ export default function AIPrediction() {
               }
               className="flex items-center gap-2 rounded-lg bg-orange-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-60"
             >
+
               {loading ? (
                 <RefreshCw className="h-4 w-4 animate-spin" />
               ) : (
@@ -333,16 +399,22 @@ export default function AIPrediction() {
               )}
 
               Refresh predictions
+
             </button>
+
           </div>
+
         </Card>
+
 
         {/* ======================================================
             LATEST PREDICTION
         ====================================================== */}
 
         {latestPrediction && (
+
           <Card>
+
             <CardHeader
               eyebrow="Latest model result"
               title={latestPrediction.file}
@@ -350,9 +422,11 @@ export default function AIPrediction() {
 
             <div className="grid grid-cols-1 gap-4 px-5 pb-5 md:grid-cols-4">
 
+
               {/* Prediction */}
 
               <div className="rounded-lg border border-line p-4">
+
                 <p className="font-mono text-[11px] uppercase text-ink-faint">
                   Prediction
                 </p>
@@ -360,26 +434,33 @@ export default function AIPrediction() {
                 <p className="mt-2 text-lg font-semibold text-ink">
                   {latestPrediction.prediction}
                 </p>
+
               </div>
+
 
               {/* Malware probability */}
 
               <div className="rounded-lg border border-line p-4">
+
                 <p className="font-mono text-[11px] uppercase text-ink-faint">
                   Malware probability
                 </p>
 
                 <p className="mt-2 text-lg font-semibold text-ink">
-                  {latestPrediction.malwareProbability !==
-                  null
+
+                  {latestPrediction.malwareProbability !== null
                     ? `${latestPrediction.malwareProbability}%`
                     : "—"}
+
                 </p>
+
               </div>
+
 
               {/* Risk */}
 
               <div className="rounded-lg border border-line p-4">
+
                 <p className="font-mono text-[11px] uppercase text-ink-faint">
                   Risk score
                 </p>
@@ -387,23 +468,38 @@ export default function AIPrediction() {
                 <p className="mt-2 text-lg font-semibold text-ink">
                   {latestPrediction.risk}/100
                 </p>
+
               </div>
+
 
               {/* Family */}
 
               <div className="rounded-lg border border-line p-4">
+
                 <p className="font-mono text-[11px] uppercase text-ink-faint">
                   Malware family
                 </p>
 
                 <p className="mt-2 text-lg font-semibold text-ink">
+
                   {latestPrediction.family ||
-                    "None"}
+                    (
+                      latestPrediction.prediction === "Malware"
+                        ? "Classification unavailable"
+                        : "Not applicable"
+                    )
+                  }
+
                 </p>
+
               </div>
+
             </div>
+
           </Card>
+
         )}
+
 
         {/* ======================================================
             PREDICTION RESULTS
@@ -412,30 +508,52 @@ export default function AIPrediction() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
 
           {loading ? (
+
             <Card className="lg:col-span-3">
+
               <div className="flex items-center justify-center py-12 text-sm text-ink-faint">
+
                 <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
+
                 Loading ML predictions...
+
               </div>
+
             </Card>
+
           ) : error ? (
+
             <Card className="lg:col-span-3">
+
               <div className="px-5 py-12 text-center text-sm text-ink-soft">
+
                 {error}
+
               </div>
+
             </Card>
+
           ) : predictionInsights.length === 0 ? (
+
             <Card className="lg:col-span-3">
+
               <div className="px-5 py-12 text-center text-sm text-ink-faint">
+
                 No ML prediction results available yet.
+
               </div>
+
             </Card>
+
           ) : (
+
             predictionInsights.map(
               (prediction) => (
+
                 <Card
                   key={prediction.id}
                 >
+
                   <div className="flex items-center justify-between px-5 pt-5">
 
                     <SeverityBadge
@@ -445,32 +563,48 @@ export default function AIPrediction() {
                     />
 
                     <p className="font-mono text-xs text-ink-faint">
+
                       {prediction.confidence}%
-                      confidence
+                      model probability
+
                     </p>
+
                   </div>
+
 
                   <div className="px-5 pb-5 pt-3">
 
                     <p className="font-display text-[15px] font-semibold leading-snug text-ink">
+
                       {prediction.title}
+
                     </p>
+
 
                     <p className="mt-2 text-sm leading-relaxed text-ink-soft">
+
                       {prediction.description}
+
                     </p>
 
+
                     {prediction.family && (
+
                       <p className="mt-2 font-mono text-[11px] text-ink-faint">
+
                         Family confidence:{" "}
-                        {prediction.familyProbability !==
-                        null
+
+                        {prediction.familyProbability !== null
                           ? `${prediction.familyProbability}%`
                           : "—"}
+
                       </p>
+
                     )}
 
+
                     <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-orange-50">
+
                       <div
                         className="h-full rounded-full bg-orange-500"
                         style={{
@@ -483,20 +617,27 @@ export default function AIPrediction() {
                           )}%`,
                         }}
                       />
+
                     </div>
 
                   </div>
+
                 </Card>
+
               )
             )
+
           )}
+
         </div>
+
 
         {/* ======================================================
             PIPELINE
         ====================================================== */}
 
         <Card>
+
           <CardHeader
             eyebrow="Workflow"
             title="Threat intelligence pipeline"
@@ -507,29 +648,39 @@ export default function AIPrediction() {
             {[
               "Static feature extraction",
               "ML model inference",
-              "Malware probability and family classification",
+              "Malware probability and optional family classification",
               "Risk and cybersecurity result generation",
             ].map(
               (step, index) => (
+
                 <div
                   key={step}
                   className="p-5"
                 >
+
                   <p className="font-mono text-xs text-orange-500">
+
                     Stage {index + 1}
+
                   </p>
 
                   <p className="mt-1.5 text-sm text-ink">
+
                     {step}
+
                   </p>
+
                 </div>
+
               )
             )}
 
           </div>
+
         </Card>
 
       </div>
+
     </div>
   );
 }
